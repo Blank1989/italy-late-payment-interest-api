@@ -40,3 +40,4 @@ curl "https://italy-eu-late-payment-interest-api.p.rapidapi.com/calculate?amount
 
 Runs on Cloudflare Workers (free tier). `npm test` runs the unit tests.
 Informational only, not legal advice.
+
