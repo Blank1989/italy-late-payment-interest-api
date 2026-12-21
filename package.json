@@ -1,0 +1,3 @@
+{"name":"italy-late-payment-interest-api","version":"1.0.0","type":"module",
+ "description":"Statutory late-payment interest for Italian/EU commercial invoices (D.Lgs. 231/2002, ECB rate + 8 points).",
+ "scripts":{"test":"node --test"},"license":"MIT","author":"Luca Bianchini"}
