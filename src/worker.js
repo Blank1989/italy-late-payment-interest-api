@@ -23,7 +23,8 @@ const FIXED_RECOVERY_EUR = 40;
 function parseDate(s) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s || "")) return null;
   const d = new Date(s + "T00:00:00Z");
-  return isNaN(d) ? null : d;
+  // Reject rollover dates JS would silently shift (e.g. 2026-02-30, 2026-13-01).
+  return isNaN(d) || d.toISOString().slice(0, 10) !== s ? null : d;
 }
 const fmt = (d) => d.toISOString().slice(0, 10);
 const addDays = (d, n) => new Date(d.getTime() + n * 86400000);
@@ -44,9 +45,13 @@ function halfYearEnd(d) {
 
 export function calculate({ amount, dueDate, paidDate, agriFood = false }) {
   const due = parseDate(dueDate), paid = parseDate(paidDate);
-  if (!(amount > 0)) return { error: "amount must be a positive number (EUR, VAT included)" };
-  if (!due) return { error: "dueDate must be YYYY-MM-DD" };
-  if (!paid) return { error: "paidDate must be YYYY-MM-DD (use today's date if still unpaid)" };
+  if (!Number.isFinite(amount) || amount <= 0)
+    return { error: "amount must be a positive number (EUR, VAT included)",
+      example: "/calculate?amount=10000&dueDate=2026-09-15&paidDate=2026-10-30" };
+  if (!due) return { error: "dueDate must be a valid date YYYY-MM-DD",
+    example: "/calculate?amount=10000&dueDate=2026-09-15&paidDate=2026-10-30" };
+  if (!paid) return { error: "paidDate must be a valid date YYYY-MM-DD (use today's date if still unpaid)",
+    example: "/calculate?amount=10000&dueDate=2026-09-15&paidDate=2026-10-30" };
   const daysLate = diffDays(due, paid);
   if (daysLate <= 0) {
     return { amount, dueDate, paidDate, daysLate: 0, interest: 0,
@@ -87,18 +92,24 @@ export function calculate({ amount, dueDate, paidDate, agriFood = false }) {
 
 export function dueDateCalc({ invoiceDate, termsDays = 30, endOfMonth = false }) {
   const inv = parseDate(invoiceDate);
-  if (!inv) return { error: "invoiceDate must be YYYY-MM-DD" };
-  if (!(termsDays >= 0 && termsDays <= 365)) return { error: "termsDays must be 0-365" };
+  if (!inv) return { error: "invoiceDate must be a valid date YYYY-MM-DD",
+    example: "/due-date?invoiceDate=2026-01-10&termsDays=30&endOfMonth=true" };
+  if (!Number.isInteger(termsDays) || termsDays < 0 || termsDays > 365)
+    return { error: "termsDays must be an integer 0-365",
+      example: "/due-date?invoiceDate=2026-01-10&termsDays=30&endOfMonth=true" };
   let due = addDays(inv, termsDays);
   if (endOfMonth) due = new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 0));
   return { invoiceDate, termsDays, endOfMonth: !!endOfMonth, dueDate: fmt(due),
     note: "Statutory default term is 30 days (60 only if expressly agreed, D.Lgs. 231/2002 art. 4)." };
 }
 
-function json(body, status = 200) {
+function json(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body, null, 1), {
-    status, headers: { "content-type": "application/json" } });
+    status, headers: { "content-type": "application/json", ...extraHeaders } });
 }
+// Rates change only twice a year; let clients/CDN cache the static endpoints.
+const CACHE_1H = { "cache-control": "public, max-age=3600" };
+const truthy = (v) => ["true", "1", "yes"].includes(String(v).toLowerCase());
 
 export default {
   async fetch(request) {
@@ -109,21 +120,21 @@ export default {
       endpoints: ["/calculate?amount=&dueDate=&paidDate=&agriFood=true",
         "/due-date?invoiceDate=&termsDays=30&endOfMonth=true", "/rates", "/health"],
       ratesThrough: LAST_KNOWN_UNTIL,
-      source: "D.Lgs. 231/2002; MEF half-yearly communications (Gazzetta Ufficiale)" });
+      source: "D.Lgs. 231/2002; MEF half-yearly communications (Gazzetta Ufficiale)" }, 200, CACHE_1H);
     if (url.pathname === "/rates") return json({
       fixedRecoveryEur: FIXED_RECOVERY_EUR,
       semesters: RATES.map(([from, ref]) => ({ from, ecbReferenceRate: ref,
         lateRate: round2(ref + 8), agriFoodLateRate: round2(ref + 12) })),
-      ratesThrough: LAST_KNOWN_UNTIL });
+      ratesThrough: LAST_KNOWN_UNTIL }, 200, CACHE_1H);
     if (url.pathname === "/calculate") {
       const r = calculate({ amount: parseFloat(q.amount), dueDate: q.dueDate,
-        paidDate: q.paidDate, agriFood: q.agriFood === "true" });
+        paidDate: q.paidDate, agriFood: truthy(q.agriFood) });
       return json(r, r.error ? 400 : 200);
     }
     if (url.pathname === "/due-date") {
       const r = dueDateCalc({ invoiceDate: q.invoiceDate,
         termsDays: q.termsDays === undefined ? 30 : parseInt(q.termsDays, 10),
-        endOfMonth: q.endOfMonth === "true" });
+        endOfMonth: truthy(q.endOfMonth) });
       return json(r, r.error ? 400 : 200);
     }
     return json({ error: "Unknown endpoint. Use /calculate, /due-date, /rates, /health" }, 404);
